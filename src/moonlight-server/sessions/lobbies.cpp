@@ -1,3 +1,4 @@
+#include <events/hdr.hpp>
 #include <immer/vector_transient.hpp>
 #include <sessions/common.hpp>
 #include <sessions/handlers.hpp>
@@ -64,6 +65,22 @@ void leave_lobby(const std::shared_ptr<events::EventBusType> &ev_bus,
   }
 }
 
+std::optional<std::string> video_mismatch(const events::Lobby &lobby, const events::StreamSession &session) {
+  const bool hdr_lobby = hdr::is_hdr_producer(lobby.video_producer_buffer_caps);
+  if (hdr_lobby != events::is_hdr_session(session)) {
+    return hdr_lobby ? "This lobby is HDR, enable HDR in Moonlight and reconnect to join it"
+                     : "This lobby is not HDR, disable HDR in Moonlight and reconnect to join it";
+  }
+  // The VA encoder takes the HDR frames as they are, nothing resizes them in between
+  if (hdr_lobby && lobby.video_producer_buffer_caps.find("memory:DMABuf") != std::string::npos &&
+      (lobby.video_width != session.display_mode.width || lobby.video_height != session.display_mode.height)) {
+    return fmt::format("This HDR lobby is {}x{}, use the same resolution to join it",
+                       lobby.video_width,
+                       lobby.video_height);
+  }
+  return std::nullopt;
+}
+
 immer::vector<immer::box<events::EventBusHandlers>>
 setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
                        const std::string &runtime_dir,
@@ -84,7 +101,10 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
                           .multi_user = lobby_settings->multi_user,
                           .pin = lobby_settings->pin,
                           .stop_when_everyone_leaves = lobby_settings->stop_when_everyone_leaves,
-                          .runner = lobby_settings->runner});
+                          .runner = lobby_settings->runner,
+                          .video_producer_buffer_caps = lobby_settings->video_settings.video_producer_buffer_caps,
+                          .video_width = lobby_settings->video_settings.width,
+                          .video_height = lobby_settings->video_settings.height});
         app_state->lobbies->update(
             [lobby](const immer::vector<events::Lobby> &lobbies) { return lobbies.push_back(*lobby); });
 
@@ -95,15 +115,17 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
               std::make_shared<boost::promise<streaming::WaylandDisplayReady>>();
 
           std::thread([lobby, lobby_settings, ev_bus, on_ready, gst_context = app_state->gst_context]() {
-            streaming::start_video_producer(lobby->id,
-                                            lobby_settings->video_settings.video_producer_buffer_caps,
-                                            lobby_settings->video_settings.wayland_render_node,
-                                            {.width = lobby_settings->video_settings.width,
-                                             .height = lobby_settings->video_settings.height,
-                                             .refreshRate = lobby_settings->video_settings.refresh_rate},
-                                            gst_context,
-                                            on_ready,
-                                            ev_bus);
+            streaming::start_video_producer(
+                lobby->id,
+                lobby_settings->video_settings.video_producer_buffer_caps,
+                lobby_settings->video_settings.wayland_render_node,
+                {.width = lobby_settings->video_settings.width,
+                 .height = lobby_settings->video_settings.height,
+                 .refreshRate = lobby_settings->video_settings.refresh_rate},
+                gst_context,
+                on_ready,
+                ev_bus,
+                hdr::is_hdr_producer(lobby_settings->video_settings.video_producer_buffer_caps));
           }).detach();
 
           auto w_display_ready = on_ready->get_future().then(
@@ -202,6 +224,12 @@ setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
         if (!lobby->multi_user && lobby->connected_sessions->load()->size() >= 1) {
           logs::log(logs::error, "[LOBBY] Lobby {} is full", lobby->id);
           join_lobby_event->error_message.get()->set_value("Lobby is full");
+          return;
+        }
+
+        if (auto error = video_mismatch(*lobby, *session)) {
+          logs::log(logs::error, "[LOBBY] Session {} can't join lobby {}: {}", session->session_id, lobby->id, *error);
+          join_lobby_event->error_message.get()->set_value(*error);
           return;
         }
 

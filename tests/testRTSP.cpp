@@ -638,3 +638,101 @@ TEST_CASE("Commands (IP Matching)", "[RTSP]") {
                      });
   }
 }
+
+TEST_CASE("HDR negotiation", "[RTSP]") {
+  constexpr int port = 8080;
+  boost::asio::io_context ioc;
+  auto state = test_init_state();
+
+  auto setup_session = [&state](bool hdr_requested) {
+    state->update([hdr_requested](const immer::vector<events::StreamSession> &sessions) {
+      auto session = sessions[0];
+      session.display_mode.av1_supported = true;
+      session.hdr_requested = hdr_requested;
+      session.app = std::make_shared<events::App>(events::App{.base = {},
+                                                              .hevc_gst_pipeline = "sdr-hevc",
+                                                              .start_virtual_compositor = true,
+                                                              .runner = nullptr,
+                                                              .hdr_producer_buffer_caps = "P010",
+                                                              .hdr_hevc_gst_pipeline = "hdr-hevc"});
+      return immer::vector<events::StreamSession>{session};
+    });
+  };
+
+  auto offers_av1 = [&]() {
+    bool found = false;
+    auto wolf_server = tcp_server(ioc, port, state);
+    auto wolf_client = tcp_tester::create_client(ioc, port, state);
+    wolf_client->run("DESCRIBE rtsp://00.11.22.33.44:48010 RTSP/1.0\n"
+                     "CSeq: 2\n"
+                     "X-GS-ClientVersion: 14\n"
+                     "Host: 00.11.22.33.44\n"
+                     "Accept: application/sdp"
+                     "\r\n\r\n"sv,
+                     [&found](std::optional<RTSP_PACKET> response) {
+                       REQUIRE(response);
+                       REQUIRE_THAT(response.value().payloads[0].first, Equals("sprop-parameter-sets"));
+                       for (const auto &payload : response.value().payloads) {
+                         found |= payload.second.find("AV1/90000") != std::string::npos;
+                       }
+                     });
+    return found;
+  };
+
+  auto announce = [&](int dynamic_range) {
+    std::optional<events::VideoSession> video;
+    auto handler = state->load()->at(0).event_bus->register_handler<immer::box<events::VideoSession>>(
+        [&video](const immer::box<events::VideoSession> &ev) { video.emplace(*ev); });
+    auto wolf_server = tcp_server(ioc, port, state);
+    auto wolf_client = tcp_tester::create_client(ioc, port, state);
+    wolf_client->run(fmt::format("ANNOUNCE streamid=control/13/0 RTSP/1.0\n"
+                                 "CSeq: 6\n"
+                                 "X-GS-ClientVersion: 14\n"
+                                 "Host: 00.11.22.33.44\n"
+                                 "Session:  DEADBEEFCAFE\n"
+                                 "Content-type: application/sdp\n"
+                                 "Content-length: 250"
+                                 "\r\n\r\n"
+                                 "v=0\n"
+                                 "a=x-nv-video[0].clientViewportWd:1920 \n"
+                                 "a=x-nv-video[0].clientViewportHt:1080 \n"
+                                 "a=x-nv-video[0].maxFPS:60 \n"
+                                 "a=x-nv-vqos[0].bitStreamFormat:1 \n"
+                                 "a=x-nv-video[0].dynamicRangeMode:{} \n"
+                                 "t=0 0\n",
+                                 dynamic_range),
+                     [](std::optional<RTSP_PACKET> response) {
+                       REQUIRE(response);
+                       REQUIRE(response.value().response.status_code == 200);
+                     });
+    handler.unregister();
+    return video;
+  };
+
+  SECTION("AV1 is hidden from HDR sessions only, clients would pick it over HEVC Main10") {
+    setup_session(true);
+    REQUIRE_FALSE(offers_av1());
+  }
+
+  SECTION("AV1 is still offered to SDR sessions") {
+    setup_session(false);
+    REQUIRE(offers_av1());
+  }
+
+  SECTION("HDR session uses the Main10 pipeline") {
+    setup_session(true);
+    auto video = announce(1);
+    REQUIRE(video);
+    REQUIRE(video->hdr_requested);
+    REQUIRE(video->color_space == events::ColorSpace::BT2020);
+    REQUIRE_THAT(video->gst_pipeline, Equals("hdr-hevc"));
+  }
+
+  SECTION("A session launched in SDR stays SDR") {
+    setup_session(false);
+    auto video = announce(1);
+    REQUIRE(video);
+    REQUIRE_FALSE(video->hdr_requested);
+    REQUIRE_THAT(video->gst_pipeline, Equals("sdr-hevc"));
+  }
+}

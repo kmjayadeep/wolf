@@ -1,3 +1,4 @@
+#include <events/hdr.hpp>
 #include <immer/array_transient.hpp>
 #include <immer/map_transient.hpp>
 #include <platforms/hw.hpp>
@@ -36,6 +37,8 @@ void start_runner(std::shared_ptr<events::Runner> runner,
   full_env.set("GAMESCOPE_HEIGHT", std::to_string(args->video_settings.height));
   full_env.set("GAMESCOPE_REFRESH", std::to_string(args->video_settings.refresh_rate));
   full_env.set("WOLF_VIDEO_BUFFER_CAPS", args->video_settings.video_producer_buffer_caps);
+  // Lets the app image turn on HDR in Gamescope and in the game only when the stream is HDR
+  full_env.set("WOLF_HDR", hdr::is_hdr_producer(args->video_settings.video_producer_buffer_caps) ? "1" : "0");
 
   if (auto w_display = args->wayland_display.get()) {
     auto socket_name = virtual_display::get_wayland_socket_name(*w_display);

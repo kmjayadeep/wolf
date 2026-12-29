@@ -1,4 +1,5 @@
 #include <events/events.hpp>
+#include <events/hdr.hpp>
 #include <events/reflectors.hpp>
 #include <fstream>
 #include <gst/gstelementfactory.h>
@@ -183,6 +184,10 @@ static const std::string HDR_NVIDIA_PARAMS =
     "vulkandownload !\ncudaupload !\ncudaconvertscale !\n"
     "video/x-raw(memory:CUDAMemory), format=P010_10LE, width={width}, height={height}, pixel-aspect-ratio=1/1";
 
+/* On Intel and AMD the VA encoder imports the tiled P010 dmabuf of the source directly. There's no vapostproc in
+ * between: the frame is already in the right format, and it keeps the PQ colorimetry and the HDR metadata. */
+static const std::string HDR_VA_PARAMS = "video/x-raw(memory:DMABuf), width={width}, height={height}";
+
 std::shared_ptr<immer::atom<immer::vector<immer::box<events::App>>>>
 parse_apps(const std::vector<BaseApp> &apps,
            const std::string &default_app_render_node,
@@ -193,6 +198,7 @@ parse_apps(const std::vector<BaseApp> &apps,
            const std::string &av1_video_params,
            const std::string &vulkan_software_bridge,
            bool support_hdr,
+           const std::string &hdr_producer_buffer_caps,
            const std::string &hdr_hevc_params,
            const std::string &hdr_hevc_encoder,
            const BaseAppAudioOverride &default_audio_settings,
@@ -283,7 +289,7 @@ parse_apps(const std::vector<BaseApp> &apps,
                         .start_virtual_compositor = app.start_virtual_compositor.value_or(true),
                         .start_audio_server = app.start_audio_server.value_or(true),
                         .runner = get_runner(app.runner, ev_bus),
-                        .hdr_producer_buffer_caps = hdr_hevc_gst_pipeline.empty() ? "" : HDR_PRODUCER_BUFFER_CAPS,
+                        .hdr_producer_buffer_caps = hdr_hevc_gst_pipeline.empty() ? "" : hdr_producer_buffer_caps,
                         .hdr_hevc_gst_pipeline = hdr_hevc_gst_pipeline}};
       }) |                                                  //
       ranges::to<immer::vector<immer::box<events::App>>>(); //
@@ -435,7 +441,8 @@ Config load_or_default(const std::string &source,
       logs::log(logs::debug, "Required DMA formats for {}: {}", va_postproc, required_caps);
       auto gst_caps = required_caps | //
                       ranges::views::remove_if([](const std::string &cap) {
-                        // TODO: HDR isn't supported by Wolf yet (so we remove P010 and AR30 format)
+                        // These are the SDR producer caps, HDR sessions have their own (so we remove P010 and AR30
+                        // format)
                         return cap.find("P010") != std::string::npos || cap.find("AR30") != std::string::npos ||
                                // We also remove formats that are padded with spaces since they need escaping
                                cap.find(" ") != std::string::npos;
@@ -508,13 +515,41 @@ Config load_or_default(const std::string &source,
                       : av1_encoder->video_params.value_or(default_av1.video_params));
   }
 
-  // HDR10 needs HEVC Main10: only the Vulkan (AMD) and NVENC (NVIDIA) HEVC encoders are wired up for it
-  bool support_hdr = hevc_encoder && (encoder_type(*hevc_encoder) == VULKAN || encoder_type(*hevc_encoder) == NVIDIA);
-
+  // HDR10 needs HEVC Main10: the Vulkan (AMD), NVENC (NVIDIA) and VA (Intel, AMD) HEVC encoders are wired up for it
+  std::string hdr_producer_buffer_caps;
   std::string hdr_hevc_params;
   std::string hdr_hevc_encoder;
+  if (hevc_encoder) {
+    switch (encoder_type(*hevc_encoder)) {
+    case VULKAN:
+      hdr_producer_buffer_caps = HDR_PRODUCER_BUFFER_CAPS;
+      hdr_hevc_params = HDR_VULKAN_PARAMS;
+      break;
+    case NVIDIA:
+      hdr_producer_buffer_caps = HDR_PRODUCER_BUFFER_CAPS;
+      hdr_hevc_params = HDR_NVIDIA_PARAMS;
+      break;
+    case VAAPI: {
+      // The first element to check is the encoder, already bound to the selected render node
+      auto formats = use_zero_copy && !hevc_encoder->check_elements.empty()
+                         ? hdr::p010_dma_formats(gstreamer::get_dma_caps(hevc_encoder->check_elements.front()))
+                         : std::vector<std::string>{};
+      if (formats.empty()) {
+        logs::log(logs::info, "HDR disabled: it needs zero copy and a VA HEVC encoder that imports P010 DMA buffers");
+      } else {
+        hdr_producer_buffer_caps =
+            fmt::format("video/x-raw(memory:DMABuf), drm-format={{{}}}", utils::join(formats, ","));
+        hdr_hevc_params = HDR_VA_PARAMS;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
+  bool support_hdr = !hdr_producer_buffer_caps.empty();
   if (support_hdr) {
-    hdr_hevc_params = encoder_type(*hevc_encoder) == VULKAN ? HDR_VULKAN_PARAMS : HDR_NVIDIA_PARAMS;
     hdr_hevc_encoder = hevc_encoder->encoder_pipeline;
     // Main-10 profile caps after the parser
     auto pos = hdr_hevc_encoder.find("profile=main,");
@@ -542,6 +577,7 @@ Config load_or_default(const std::string &source,
                                            av1_video_params,
                                            encoder_type(*h264_encoder) == VULKAN ? VULKAN_SOFTWARE_BRIDGE : "",
                                            support_hdr,
+                                           hdr_producer_buffer_caps,
                                            hdr_hevc_params,
                                            hdr_hevc_encoder,
                                            default_base_audio,

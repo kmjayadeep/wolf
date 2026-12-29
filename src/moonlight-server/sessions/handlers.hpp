@@ -21,6 +21,12 @@ setup_moonlight_handlers(const immer::box<state::AppState> &app_state,
                          const std::string &runtime_dir,
                          const std::optional<AudioServer> &audio_server);
 
+/**
+ * A lobby has a single producer shared by every session that joins it, and a session can't change its encoder once the
+ * stream is up. Returns why the session can't show the lobby, if so.
+ */
+std::optional<std::string> video_mismatch(const events::Lobby &lobby, const events::StreamSession &session);
+
 immer::vector<immer::box<events::EventBusHandlers>>
 setup_lobbies_handlers(const immer::box<state::AppState> &app_state,
                        const std::string &runtime_dir,

@@ -19,6 +19,7 @@ set(SRC_LIST
         testControl.cpp
         testCrypto.cpp
         testGSTPlugin.cpp
+        testHDR.cpp
         testMoonlight.cpp
         testRTSP.cpp
         testWolfAPI.cpp

@@ -104,8 +104,8 @@ void start_video_producer(const std::string &session_id,
   // vulkan=true, after which it offers NV12 (and P010) as memory:VulkanImage on the
   // render node's GstVulkanDevice, shared with the encoders through the gst context.
   auto vulkan_src_prop = buffer_format.find("VulkanImage") != std::string::npos ? " vulkan=true" : "";
-  // HDR10: per-element properties from gst-wayland-display#37. The source tags the P010 caps
-  // BT.2100 PQ and the Vulkan HEVC encoder writes the VUI and SEI.
+  // HDR10: per-element properties. The source tags the P010 caps
+  // BT.2100 PQ and the Vulkan and VA HEVC encoders write the VUI and SEI.
   // dynamic-hdr plus stable-color-transport advertise wp_color_manager_v1 and keep the PQ tag from the
   // first frame: a PQ client panics under static hdr=true alone.
   // PLACEHOLDER: mastering-display-info and content-light-level are fixed 1000 nit values (BT.2020

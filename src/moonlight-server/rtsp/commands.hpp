@@ -46,7 +46,8 @@ describe(const RTSP_PACKET &req, const events::StreamSession &session) {
   if (session.display_mode.hevc_supported) {
     payloads.push_back({"", "sprop-parameter-sets=AAAAAU"});
   }
-  if (session.display_mode.av1_supported) {
+  // Clients prefer AV1 over HEVC, but the frames of an HDR session can only be encoded as HEVC Main10
+  if (session.display_mode.av1_supported && !events::is_hdr_session(session)) {
     payloads.push_back({"a", "a=rtpmap:98 AV1/90000"});
   }
 
@@ -184,6 +185,10 @@ announce(const RTSP_PACKET &req, const events::StreamSession &session) {
               session.hdr_requested,
               !session.app->hdr_hevc_gst_pipeline.empty());
     hdr_requested = false;
+  }
+  if (!hdr_requested && events::is_hdr_session(session)) {
+    logs::log(logs::warning,
+              "[RTSP] The session was launched in HDR but the client negotiated SDR, colours will be off");
   }
   if (hdr_requested) {
     logs::log(logs::info, "[RTSP] HDR10 requested, selecting the HEVC Main10 pipeline");

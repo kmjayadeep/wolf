@@ -119,6 +119,13 @@ struct Lobby {
   std::shared_ptr<Runner> runner;
 
   /**
+   * What the lobby compositor produces, a session has to be able to encode it in order to join
+   */
+  std::string video_producer_buffer_caps;
+  int video_width = 0;
+  int video_height = 0;
+
+  /**
    * A list of all currently connected sessions by their session_id
    */
   std::shared_ptr<immer::atom<immer::vector<immer::box<std::string /* session_id */>>>> connected_sessions =
@@ -472,5 +479,18 @@ struct StreamSession {
   std::shared_ptr<std::optional<input::PenTablet>> pen_tablet =
       std::make_shared<std::optional<input::PenTablet>>(); /* Optional, will be set on first use */
 };
+
+/**
+ * HDR is settled at launch, when the producer starts: the client has to ask for it and the app has to have an
+ * HDR pipeline.
+ */
+inline bool is_hdr_session(const StreamSession &session) {
+  return session.hdr_requested && session.app && session.app->start_virtual_compositor &&
+         !session.app->hdr_producer_buffer_caps.empty() && !session.app->hdr_hevc_gst_pipeline.empty();
+}
+
+inline const std::string &get_producer_buffer_caps(const StreamSession &session) {
+  return is_hdr_session(session) ? session.app->hdr_producer_buffer_caps : session.app->video_producer_buffer_caps;
+}
 
 } // namespace wolf::core::events
